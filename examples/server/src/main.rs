@@ -146,7 +146,8 @@ async fn synthesize(
             tts.select_parameter("custom")?;
         }
 
-        let pcm = tts.run(&request.text)?;
+        let mut pcm = Vec::new();
+        tts.run(&request.text, |chunk| pcm.extend_from_slice(chunk))?;
 
         let sample_rate = request.sample_rate.unwrap_or(voice.sample_rate);
         let pcm = if sample_rate == voice.sample_rate {

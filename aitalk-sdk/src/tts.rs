@@ -108,22 +108,21 @@ impl Tts {
         self.select_default_key(AITalk_Core_TtsId_TtsParameter, key)
     }
 
-    pub fn run(&mut self, input: &str) -> Result<Vec<i16>> {
+    pub fn run<F: FnMut(&[i16])>(&mut self, input: &str, callback: F) -> Result<()> {
         let input = CString::new(input)?;
-        let mut output = Output {
+        let mut state = TtsOutState {
             audio_buffer: vec![0; AUDIO_BUFFER_SAMPLES],
             marker_buffer: vec![0; MARKER_BUFFER_SIZE],
-            pcm: Vec::new(),
+            callback,
         };
         to_result(unsafe {
             (self.engine.sdk.AITalk_Core_Tts_run)(
                 self.ptr.as_ptr(),
                 input.as_ptr(),
-                Some(on_tts_event),
-                (&raw mut output).cast(),
+                Some(on_tts_out::<F>),
+                (&raw mut state).cast(),
             )
-        })?;
-        Ok(output.pcm)
+        })
     }
 
     fn put_key_value(&mut self, id: i32, key: &str, value: AITalkMixedType) -> Result<()> {
@@ -152,30 +151,28 @@ impl Drop for Tts {
     }
 }
 
-struct Output {
+struct TtsOutState<F> {
     audio_buffer: Vec<i16>,
     marker_buffer: Vec<u8>,
-    pcm: Vec<i16>,
+    callback: F,
 }
 
-unsafe extern "C" fn on_tts_event(
+unsafe extern "C" fn on_tts_out<F: FnMut(&[i16])>(
     user_data: *mut c_void,
     event_id: AITalk_Core_TtsOutEventId,
     data: *mut c_void,
 ) -> AITalkReturnCode {
-    let output = unsafe { &mut *user_data.cast::<Output>() };
+    let state = unsafe { &mut *user_data.cast::<TtsOutState<F>>() };
     if event_id == AITalk_Core_TtsOutEventId_Bufreq {
         let info = unsafe { &mut *data.cast::<AITalk_Core_TtsBufreqEventInfo>() };
-        info.audio_buffer = output.audio_buffer.as_mut_ptr().cast();
-        info.audio_buffer_size = output.audio_buffer.len() * size_of::<i16>();
-        info.marker_buffer = output.marker_buffer.as_mut_ptr().cast();
-        info.marker_buffer_size = output.marker_buffer.len();
+        info.audio_buffer = state.audio_buffer.as_mut_ptr().cast();
+        info.audio_buffer_size = state.audio_buffer.len() * size_of::<i16>();
+        info.marker_buffer = state.marker_buffer.as_mut_ptr().cast();
+        info.marker_buffer_size = state.marker_buffer.len();
     } else if event_id == AITalk_Core_TtsOutEventId_Bufdone {
         let info = unsafe { &*data.cast::<AITalk_Core_TtsBufdoneEventInfo>() };
         let samples = info.audio_buffer_size / size_of::<i16>();
-        output
-            .pcm
-            .extend_from_slice(&output.audio_buffer[..samples]);
+        (state.callback)(&state.audio_buffer[..samples]);
     }
     AITalkReturnCode_CallbackSuccess
 }
