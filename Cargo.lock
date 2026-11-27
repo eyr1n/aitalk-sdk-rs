@@ -20,6 +20,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aitalk-server"
+version = "0.1.0"
+dependencies = [
+ "aitalk-sdk",
+ "anyhow",
+ "axum",
+ "clap",
+ "dotenvy",
+ "hound",
+ "rubato",
+ "serde",
+ "tokio",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -610,21 +625,6 @@ dependencies = [
  "itoa",
  "ryu",
  "serde",
-]
-
-[[package]]
-name = "server"
-version = "0.1.0"
-dependencies = [
- "aitalk-sdk",
- "anyhow",
- "axum",
- "clap",
- "dotenvy",
- "hound",
- "rubato",
- "serde",
- "tokio",
 ]
 
 [[package]]
