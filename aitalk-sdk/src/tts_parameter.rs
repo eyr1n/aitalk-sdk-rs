@@ -2,15 +2,26 @@ use std::ffi::CString;
 use std::ptr::{self, NonNull};
 
 use aitalk_sdk_sys::{
-    AITalk_Core_TtsParameter, AITalk_Core_TtsParameterId_Emphasis,
-    AITalk_Core_TtsParameterId_Pitch, AITalk_Core_TtsParameterId_Rate,
-    AITalk_Core_TtsParameterId_StyleColor, AITalk_Core_TtsParameterId_Volume,
+    AITalk_Core_TtsParameter, AITalk_Core_TtsParameter_FixedPauseSettings_Fixed,
+    AITalk_Core_TtsParameter_FixedPauseSettings_FlexibleByRate,
+    AITalk_Core_TtsParameter_WaitLastModeId_Off, AITalk_Core_TtsParameter_WaitLastModeId_On,
+    AITalk_Core_TtsParameterId_Emphasis, AITalk_Core_TtsParameterId_FixedPauseSettings,
+    AITalk_Core_TtsParameterId_MasterVolume, AITalk_Core_TtsParameterId_Pitch,
+    AITalk_Core_TtsParameterId_Rate, AITalk_Core_TtsParameterId_StyleColor,
+    AITalk_Core_TtsParameterId_Volume, AITalk_Core_TtsParameterId_WaitLast,
+    AITalk_Core_TtsParameterId_WaitTime_BeginText, AITalk_Core_TtsParameterId_WaitTime_EndText,
     AITalk_Core_TtsParameterId_WaitTime_Eos, AITalk_Core_TtsParameterId_WaitTime_LongText,
     AITalk_Core_TtsParameterId_WaitTime_MiddleText, AITalkMixedType,
 };
 
 use crate::engine::Engine;
 use crate::error::{Result, to_result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixedPauseSettings {
+    FlexibleByRate,
+    Fixed,
+}
 
 pub struct TtsParameter {
     engine: &'static Engine,
@@ -25,6 +36,37 @@ impl TtsParameter {
             engine,
             ptr: NonNull::new(ptr).unwrap(),
         })
+    }
+
+    pub fn set_wait_last(&mut self, wait_last: bool) -> Result<()> {
+        self.put_value(
+            AITalk_Core_TtsParameterId_WaitLast,
+            AITalkMixedType {
+                int32: if wait_last {
+                    AITalk_Core_TtsParameter_WaitLastModeId_On
+                } else {
+                    AITalk_Core_TtsParameter_WaitLastModeId_Off
+                },
+            },
+        )
+    }
+
+    pub fn set_wait_time_begin_text(&mut self, milliseconds: i32) -> Result<()> {
+        self.put_value(
+            AITalk_Core_TtsParameterId_WaitTime_BeginText,
+            AITalkMixedType {
+                int32: milliseconds,
+            },
+        )
+    }
+
+    pub fn set_wait_time_end_text(&mut self, milliseconds: i32) -> Result<()> {
+        self.put_value(
+            AITalk_Core_TtsParameterId_WaitTime_EndText,
+            AITalkMixedType {
+                int32: milliseconds,
+            },
+        )
     }
 
     pub fn set_wait_time_middle_text(&mut self, milliseconds: i32) -> Result<()> {
@@ -82,12 +124,38 @@ impl TtsParameter {
         )
     }
 
+    pub fn set_master_volume(&mut self, master_volume: f64) -> Result<()> {
+        self.put_value(
+            AITalk_Core_TtsParameterId_MasterVolume,
+            AITalkMixedType {
+                floating: master_volume,
+            },
+        )
+    }
+
     pub fn set_style_color(&mut self, style_color: &str) -> Result<()> {
         let style_color = CString::new(style_color)?;
         self.put_value(
             AITalk_Core_TtsParameterId_StyleColor,
             AITalkMixedType {
                 str: style_color.as_ptr(),
+            },
+        )
+    }
+
+    pub fn set_fixed_pause_settings(
+        &mut self,
+        fixed_pause_settings: FixedPauseSettings,
+    ) -> Result<()> {
+        self.put_value(
+            AITalk_Core_TtsParameterId_FixedPauseSettings,
+            AITalkMixedType {
+                int32: match fixed_pause_settings {
+                    FixedPauseSettings::FlexibleByRate => {
+                        AITalk_Core_TtsParameter_FixedPauseSettings_FlexibleByRate
+                    }
+                    FixedPauseSettings::Fixed => AITalk_Core_TtsParameter_FixedPauseSettings_Fixed,
+                },
             },
         )
     }

@@ -3,15 +3,17 @@ use std::path::Path;
 use std::ptr::{self, NonNull};
 
 use aitalk_sdk_sys::{
-    AITalk_Core_Tts, AITalk_Core_TtsBufdoneEventInfo, AITalk_Core_TtsBufreqEventInfo,
+    AITalk_Core_Tts, AITalk_Core_Tts_MergeProsodyLevel_1, AITalk_Core_Tts_MergeProsodyLevel_2,
+    AITalk_Core_TtsBufdoneEventInfo, AITalk_Core_TtsBufreqEventInfo,
     AITalk_Core_TtsId_InputEncoding, AITalk_Core_TtsId_LanguageDictionary,
-    AITalk_Core_TtsId_TtsParameter, AITalk_Core_TtsId_VoiceDictionary,
-    AITalk_Core_TtsId_VoiceDictionaryLicense, AITalk_Core_TtsOutEventId,
-    AITalk_Core_TtsOutEventId_Bufdone, AITalk_Core_TtsOutEventId_Bufreq,
-    AITalk_TextEncodingsId_Utf8, AITalkMixedType, AITalkReturnCode,
-    AITalkReturnCode_CallbackSuccess,
+    AITalk_Core_TtsId_TtsParameter, AITalk_Core_TtsId_TypeOfInput,
+    AITalk_Core_TtsId_VoiceDictionary, AITalk_Core_TtsId_VoiceDictionaryLicense,
+    AITalk_Core_TtsOutEventId, AITalk_Core_TtsOutEventId_Bufdone, AITalk_Core_TtsOutEventId_Bufreq,
+    AITalk_TextEncodingsId_Utf8, AITalk_TypeOfInputId_AIKana, AITalk_TypeOfInputId_Plain,
+    AITalkMixedType, AITalkReturnCode, AITalkReturnCode_CallbackSuccess,
 };
 
+use crate::aikana_container::AiKanaContainer;
 use crate::encoding::to_ansi;
 use crate::engine::Engine;
 use crate::error::{Result, to_result};
@@ -19,6 +21,18 @@ use crate::tts_parameter::TtsParameter;
 
 const AUDIO_BUFFER_SAMPLES: usize = 0x10000;
 const MARKER_BUFFER_SIZE: usize = 0x10000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOfInput {
+    Plain,
+    AiKana,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeProsodyLevel {
+    Level1,
+    Level2,
+}
 
 pub struct Tts {
     engine: &'static Engine,
@@ -96,6 +110,22 @@ impl Tts {
         )
     }
 
+    pub fn set_type_of_input(&mut self, type_of_input: TypeOfInput) -> Result<()> {
+        to_result(unsafe {
+            (self.engine.sdk.AITalk_Core_Tts_putKeyValue)(
+                self.ptr.as_ptr(),
+                AITalk_Core_TtsId_TypeOfInput,
+                ptr::null(),
+                AITalkMixedType {
+                    int32: match type_of_input {
+                        TypeOfInput::Plain => AITalk_TypeOfInputId_Plain,
+                        TypeOfInput::AiKana => AITalk_TypeOfInputId_AIKana,
+                    },
+                },
+            )
+        })
+    }
+
     pub fn select_language_dictionary(&mut self, key: &str) -> Result<()> {
         self.select_default_key(AITalk_Core_TtsId_LanguageDictionary, key)
     }
@@ -121,6 +151,50 @@ impl Tts {
                 input.as_ptr(),
                 Some(on_tts_out::<F>),
                 (&raw mut state).cast(),
+            )
+        })
+    }
+
+    pub fn generate_aikana_container(&mut self, text: &str) -> Result<AiKanaContainer> {
+        let text = CString::new(text)?;
+        let mut ptr = ptr::null_mut();
+        to_result(unsafe {
+            (self.engine.sdk.AITalk_Core_Tts_generateAIKanaContainer)(
+                self.ptr.as_ptr(),
+                &mut ptr,
+                text.as_ptr(),
+                AITalk_TextEncodingsId_Utf8,
+            )
+        })?;
+        Ok(AiKanaContainer::new(
+            self.engine,
+            NonNull::new(ptr).unwrap(),
+        ))
+    }
+
+    pub fn generate_merged_voice_dictionary(
+        &mut self,
+        new_key: &str,
+        base_key: &str,
+        additional_key: &str,
+        level: MergeProsodyLevel,
+    ) -> Result<()> {
+        let new_key = CString::new(new_key)?;
+        let base_key = CString::new(base_key)?;
+        let additional_key = CString::new(additional_key)?;
+        to_result(unsafe {
+            (self
+                .engine
+                .sdk
+                .AITalk_Core_Tts_generateMergedVoiceDictionary)(
+                self.ptr.as_ptr(),
+                new_key.as_ptr(),
+                base_key.as_ptr(),
+                additional_key.as_ptr(),
+                match level {
+                    MergeProsodyLevel::Level1 => AITalk_Core_Tts_MergeProsodyLevel_1,
+                    MergeProsodyLevel::Level2 => AITalk_Core_Tts_MergeProsodyLevel_2,
+                },
             )
         })
     }

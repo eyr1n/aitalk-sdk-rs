@@ -1,3 +1,4 @@
+use std::ffi::CStr;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
@@ -36,6 +37,20 @@ impl VoiceDictionaryMetaContainer {
             )
         })?;
         Ok(rate)
+    }
+
+    pub fn style_color_labels(&self) -> Result<String> {
+        let mut labels = ptr::null();
+        to_result(unsafe {
+            (self
+                .engine
+                .sdk
+                .AITalk_Core_VoiceDictionaryMetaContainer_getStyleColorLabels)(
+                self.ptr.as_ptr(),
+                &mut labels,
+            )
+        })?;
+        Ok(unsafe { CStr::from_ptr(labels) }.to_str()?.to_owned())
     }
 }
 

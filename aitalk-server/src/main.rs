@@ -17,7 +17,7 @@ use clap::Parser;
 use hound::{SampleFormat, WavSpec, WavWriter};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
@@ -34,30 +34,82 @@ struct Args {
     product: String,
 }
 
-struct Voice {
+struct AppState {
     engine: &'static Engine,
     tts: Mutex<Tts>,
+    voices: BTreeMap<String, Voice>,
+}
+
+struct Voice {
     sample_rate: u32,
+    style_color_labels: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct VoiceResponse {
+    name: String,
+    style_color_labels: Vec<String>,
+}
+
+#[derive(Deserialize)]
+struct AiKanaRequest {
+    text: String,
+    voice: String,
 }
 
 #[derive(Deserialize)]
 struct SynthesizeRequest {
     text: String,
+    type_of_input: Option<TypeOfInput>,
     voice: String,
-    sample_rate: Option<u32>,
+    merge: Option<Merge>,
     parameters: Option<Parameters>,
+    sample_rate: Option<u32>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TypeOfInput {
+    Plain,
+    #[serde(rename = "aikana")]
+    AiKana,
+}
+
+#[derive(Deserialize)]
+struct Merge {
+    additional_voice: String,
+    level: MergeProsodyLevel,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum MergeProsodyLevel {
+    Level1,
+    Level2,
 }
 
 #[derive(Deserialize)]
 struct Parameters {
-    middle_pause: Option<i32>,
-    long_pause: Option<i32>,
-    sentence_pause: Option<i32>,
+    wait_last: Option<bool>,
+    wait_time_begin_text: Option<i32>,
+    wait_time_end_text: Option<i32>,
+    wait_time_middle_text: Option<i32>,
+    wait_time_long_text: Option<i32>,
+    wait_time_eos: Option<i32>,
     volume: Option<f64>,
-    speed: Option<f64>,
+    rate: Option<f64>,
     pitch: Option<f64>,
-    pitch_range: Option<f64>,
-    styles: Option<BTreeMap<String, f64>>,
+    emphasis: Option<f64>,
+    master_volume: Option<f64>,
+    style_color: Option<BTreeMap<String, f64>>,
+    fixed_pause_settings: Option<FixedPauseSettings>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FixedPauseSettings {
+    FlexibleByRate,
+    Fixed,
 }
 
 #[tokio::main]
@@ -77,71 +129,125 @@ async fn main() -> Result<()> {
         },
     )?;
 
-    let voices = Arc::new(load_voices(engine, &args.aivoice_dir)?);
+    let state = Arc::new(AppState::new(engine, &args.aivoice_dir)?);
     let app = Router::new()
         .route("/voices", get(get_voices))
+        .route("/aikana", post(generate_aikana))
         .route("/synthesize", post(synthesize))
-        .with_state(voices);
+        .with_state(state);
 
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
     axum::serve(listener, app).await?;
     Ok(())
 }
 
-fn load_voices(engine: &'static Engine, aivoice_dir: &Path) -> Result<BTreeMap<String, Voice>> {
-    let lang_dic = aivoice_dir.join(r"Lang\standard\standard.aildic");
-    let voice_dir = aivoice_dir.join("Voice");
-    let mut voices = BTreeMap::new();
-
-    for entry in fs::read_dir(&voice_dir)? {
-        let entry = entry?;
-        let Ok(name) = entry.file_name().into_string() else {
-            continue;
-        };
-        let path = entry.path();
-        let voice_dic = path.join(format!("{name}.aivdic"));
-        if !voice_dic.is_file() {
-            continue;
-        }
-
-        let sample_rate =
-            u32::try_from(VoiceDictionaryMetaContainer::new(engine, &voice_dic)?.rate()?)?;
+impl AppState {
+    fn new(engine: &'static Engine, aivoice_dir: &Path) -> Result<Self> {
+        let lang_dic = aivoice_dir.join(r"Lang\standard\standard.aildic");
+        let voice_dir = aivoice_dir.join("Voice");
+        let mut voices = BTreeMap::new();
         let mut tts = Tts::new(engine)?;
         tts.put_language_dictionary("standard", &lang_dic)?;
-        tts.put_voice_dictionary_license(&name, &path.join("voice.lic"))?;
-        tts.put_voice_dictionary(&name, &voice_dic)?;
-        tts.select_language_dictionary("standard")?;
-        tts.select_voice_dictionary(&name)?;
 
-        voices.insert(
-            name,
-            Voice {
-                engine,
-                tts: Mutex::new(tts),
-                sample_rate,
-            },
-        );
+        for entry in fs::read_dir(&voice_dir)? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            let path = entry.path();
+            let voice_dic = path.join(format!("{name}.aivdic"));
+            if !voice_dic.is_file() {
+                continue;
+            }
+
+            let meta = VoiceDictionaryMetaContainer::new(engine, &voice_dic)?;
+            let sample_rate = u32::try_from(meta.rate()?)?;
+            let style_color_labels = serde_json::from_str(&meta.style_color_labels()?)?;
+            tts.put_voice_dictionary_license(&name, &path.join("voice.lic"))?;
+            tts.put_voice_dictionary(&name, &voice_dic)?;
+
+            voices.insert(
+                name,
+                Voice {
+                    sample_rate,
+                    style_color_labels,
+                },
+            );
+        }
+        tts.select_language_dictionary("standard")?;
+
+        Ok(Self {
+            engine,
+            tts: Mutex::new(tts),
+            voices,
+        })
     }
-    Ok(voices)
 }
 
-async fn get_voices(State(voices): State<Arc<BTreeMap<String, Voice>>>) -> Json<Vec<String>> {
-    Json(voices.keys().cloned().collect())
+async fn get_voices(State(state): State<Arc<AppState>>) -> Json<Vec<VoiceResponse>> {
+    Json(
+        state
+            .voices
+            .iter()
+            .map(|(name, voice)| VoiceResponse {
+                name: name.clone(),
+                style_color_labels: voice.style_color_labels.clone(),
+            })
+            .collect(),
+    )
+}
+
+async fn generate_aikana(
+    State(state): State<Arc<AppState>>,
+    Json(request): Json<AiKanaRequest>,
+) -> Result<Json<String>, StatusCode> {
+    let aikana = tokio::task::spawn_blocking(move || -> Result<String> {
+        let mut tts = state.tts.lock().unwrap().duplicate()?;
+        tts.select_voice_dictionary(&request.voice)?;
+        Ok(tts.generate_aikana_container(&request.text)?.aikana()?)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+
+    Ok(Json(aikana))
 }
 
 async fn synthesize(
-    State(voices): State<Arc<BTreeMap<String, Voice>>>,
+    State(state): State<Arc<AppState>>,
     Json(request): Json<SynthesizeRequest>,
 ) -> Result<Response, StatusCode> {
-    if !voices.contains_key(&request.voice) {
-        return Err(StatusCode::UNPROCESSABLE_ENTITY);
-    }
-
     let wav = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-        let voice = &voices[&request.voice];
-        let mut tts = voice.tts.lock().unwrap().duplicate()?;
+        let mut tts = state.tts.lock().unwrap().duplicate()?;
+        let key = match &request.merge {
+            Some(merge) => {
+                let key = format!(
+                    "{}+{}@{:?}",
+                    request.voice, merge.additional_voice, merge.level
+                );
+                tts.generate_merged_voice_dictionary(
+                    &key,
+                    &request.voice,
+                    &merge.additional_voice,
+                    match merge.level {
+                        MergeProsodyLevel::Level1 => aitalk_sdk::MergeProsodyLevel::Level1,
+                        MergeProsodyLevel::Level2 => aitalk_sdk::MergeProsodyLevel::Level2,
+                    },
+                )?;
+                key
+            }
+            None => request.voice.clone(),
+        };
+        tts.select_voice_dictionary(&key)?;
+        let voice = &state.voices[&request.voice];
+        if let Some(type_of_input) = &request.type_of_input {
+            tts.set_type_of_input(match type_of_input {
+                TypeOfInput::Plain => aitalk_sdk::TypeOfInput::Plain,
+                TypeOfInput::AiKana => aitalk_sdk::TypeOfInput::AiKana,
+            })?;
+        }
         if let Some(parameters) = &request.parameters {
-            let parameter = tts_parameter(voice.engine, parameters)?;
+            let parameter = tts_parameter(state.engine, parameters)?;
             tts.put_parameter("custom", &parameter)?;
             tts.select_parameter("custom")?;
         }
@@ -169,35 +275,53 @@ fn tts_parameter(
     parameters: &Parameters,
 ) -> aitalk_sdk::Result<TtsParameter> {
     let mut parameter = TtsParameter::new(engine)?;
-    if let Some(middle_pause) = parameters.middle_pause {
-        parameter.set_wait_time_middle_text(middle_pause)?;
+    if let Some(wait_last) = parameters.wait_last {
+        parameter.set_wait_last(wait_last)?;
     }
-    if let Some(long_pause) = parameters.long_pause {
-        parameter.set_wait_time_long_text(long_pause)?;
+    if let Some(begin_text) = parameters.wait_time_begin_text {
+        parameter.set_wait_time_begin_text(begin_text)?;
     }
-    if let Some(sentence_pause) = parameters.sentence_pause {
-        parameter.set_wait_time_eos(sentence_pause)?;
+    if let Some(end_text) = parameters.wait_time_end_text {
+        parameter.set_wait_time_end_text(end_text)?;
+    }
+    if let Some(middle_text) = parameters.wait_time_middle_text {
+        parameter.set_wait_time_middle_text(middle_text)?;
+    }
+    if let Some(long_text) = parameters.wait_time_long_text {
+        parameter.set_wait_time_long_text(long_text)?;
+    }
+    if let Some(eos) = parameters.wait_time_eos {
+        parameter.set_wait_time_eos(eos)?;
     }
     if let Some(volume) = parameters.volume {
         parameter.set_volume(volume)?;
     }
-    if let Some(speed) = parameters.speed {
-        parameter.set_rate(speed)?;
+    if let Some(rate) = parameters.rate {
+        parameter.set_rate(rate)?;
     }
     if let Some(pitch) = parameters.pitch {
         parameter.set_pitch(pitch)?;
     }
-    if let Some(pitch_range) = parameters.pitch_range {
-        parameter.set_emphasis(pitch_range)?;
+    if let Some(emphasis) = parameters.emphasis {
+        parameter.set_emphasis(emphasis)?;
     }
-    if let Some(styles) = &parameters.styles {
-        parameter.set_style_color(&style_color(styles))?;
+    if let Some(master_volume) = parameters.master_volume {
+        parameter.set_master_volume(master_volume)?;
+    }
+    if let Some(style_color) = &parameters.style_color {
+        parameter.set_style_color(&format_style_color(style_color))?;
+    }
+    if let Some(fixed_pause_settings) = &parameters.fixed_pause_settings {
+        parameter.set_fixed_pause_settings(match fixed_pause_settings {
+            FixedPauseSettings::FlexibleByRate => aitalk_sdk::FixedPauseSettings::FlexibleByRate,
+            FixedPauseSettings::Fixed => aitalk_sdk::FixedPauseSettings::Fixed,
+        })?;
     }
     Ok(parameter)
 }
 
-fn style_color(styles: &BTreeMap<String, f64>) -> String {
-    styles
+fn format_style_color(style_color: &BTreeMap<String, f64>) -> String {
+    style_color
         .iter()
         .map(|(name, value)| format!("{name}:{value:.2}"))
         .collect::<Vec<_>>()

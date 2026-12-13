@@ -1,6 +1,7 @@
 use std::ffi::{NulError, OsString};
 use std::io;
 use std::num::TryFromIntError;
+use std::str::Utf8Error;
 
 use aitalk_sdk_sys::{AITalkReturnCode, AITalkReturnCode_Ok};
 
@@ -12,6 +13,8 @@ pub enum Error {
     Nul(#[from] NulError),
     #[error(transparent)]
     TryFromInt(#[from] TryFromIntError),
+    #[error(transparent)]
+    Utf8(#[from] Utf8Error),
     #[error("string was not valid ANSI: {0:?}")]
     NotAnsi(OsString),
     #[error("SDK returned error code: {0}")]
