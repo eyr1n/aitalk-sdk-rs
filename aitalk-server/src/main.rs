@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Cursor;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -16,6 +17,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use clap::Parser;
 use hound::{SampleFormat, WavSpec, WavWriter};
+use mp3lame_encoder::{Bitrate, Builder, FlushGap, MonoPcm};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use serde::{Deserialize, Serialize};
@@ -69,6 +71,8 @@ struct SynthesizeRequest {
     merge: Option<Merge>,
     parameters: Option<Parameters>,
     sample_rate: Option<u32>,
+    #[serde(default)]
+    format: Format,
 }
 
 #[derive(Deserialize)]
@@ -114,6 +118,14 @@ struct Parameters {
 enum FixedPauseSettings {
     FlexibleByRate,
     Fixed,
+}
+
+#[derive(Clone, Copy, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Format {
+    #[default]
+    Wav,
+    Mp3,
 }
 
 #[tokio::main]
@@ -240,7 +252,7 @@ async fn synthesize(
     State(state): State<Arc<AppState>>,
     Json(request): Json<SynthesizeRequest>,
 ) -> Result<Response, StatusCode> {
-    let wav = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+    let audio = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
         let mut tts = state.tts.lock().unwrap().duplicate()?;
         let key = match &request.merge {
             Some(merge) => {
@@ -284,13 +296,20 @@ async fn synthesize(
         } else {
             resample_pcm(&pcm, voice.sample_rate, sample_rate)?
         };
-        encode_wav(&pcm, sample_rate)
+        match request.format {
+            Format::Wav => encode_wav(&pcm, sample_rate),
+            Format::Mp3 => encode_mp3(&pcm, sample_rate),
+        }
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
-    Ok(([(header::CONTENT_TYPE, "audio/wav")], wav).into_response())
+    let content_type = match request.format {
+        Format::Wav => "audio/wav",
+        Format::Mp3 => "audio/mpeg",
+    };
+    Ok(([(header::CONTENT_TYPE, content_type)], audio).into_response())
 }
 
 fn tts_parameter(
@@ -380,4 +399,19 @@ fn encode_wav(pcm: &[i16], sample_rate: u32) -> Result<Vec<u8>> {
     }
     writer.finalize()?;
     Ok(buffer.into_inner())
+}
+
+fn encode_mp3(pcm: &[i16], sample_rate: u32) -> Result<Vec<u8>> {
+    let mut encoder = Builder::new()
+        .unwrap()
+        .with_num_channels(1)?
+        .with_sample_rate(sample_rate)?
+        .with_output_sample_rate(NonZeroU32::new(sample_rate))?
+        .with_brate(Bitrate::Kbps128)?
+        .with_to_write_vbr_tag(false)?
+        .build()?;
+    let mut buffer = Vec::with_capacity(mp3lame_encoder::max_required_buffer_size(pcm.len()));
+    encoder.encode_to_vec(MonoPcm(pcm), &mut buffer)?;
+    encoder.flush_to_vec::<FlushGap>(&mut buffer)?;
+    Ok(buffer)
 }
