@@ -8,8 +8,9 @@ use aitalk_sdk::{
     AiTalkSdk, Engine, EngineLicense, Tts, TtsParameter, VoiceDictionaryMetaContainer,
 };
 use anyhow::Result;
-use axum::extract::State;
+use axum::extract::{Request, State};
 use axum::http::{StatusCode, header};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -18,6 +19,7 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rubato::audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Fft, FixedSync, Resampler};
 use serde::{Deserialize, Serialize};
+use subtle::ConstantTimeEq;
 use tokio::net::TcpListener;
 
 #[derive(Parser)]
@@ -32,6 +34,8 @@ struct Args {
     license_code: String,
     #[arg(long, env = "AITALK_PRODUCT", hide_env_values = true)]
     product: String,
+    #[arg(long, env = "AITALK_SERVER_TOKEN", hide_env_values = true)]
+    token: String,
 }
 
 struct AppState {
@@ -134,6 +138,7 @@ async fn main() -> Result<()> {
         .route("/voices", get(get_voices))
         .route("/aikana", post(generate_aikana))
         .route("/synthesize", post(synthesize))
+        .route_layer(middleware::from_fn_with_state(args.token.into(), auth))
         .with_state(state);
 
     let listener = TcpListener::bind((args.host.as_str(), args.port)).await?;
@@ -181,6 +186,24 @@ impl AppState {
             tts: Mutex::new(tts),
             voices,
         })
+    }
+}
+
+async fn auth(
+    State(token): State<Arc<str>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    match request
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+    {
+        Some(value) if value.as_bytes().ct_eq(token.as_bytes()).into() => {
+            Ok(next.run(request).await)
+        }
+        _ => Err(StatusCode::UNAUTHORIZED),
     }
 }
 
@@ -261,7 +284,7 @@ async fn synthesize(
         } else {
             resample_pcm(&pcm, voice.sample_rate, sample_rate)?
         };
-        Ok(encode_wav(&pcm, sample_rate)?)
+        encode_wav(&pcm, sample_rate)
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
@@ -343,7 +366,7 @@ fn resample_pcm(pcm: &[i16], from: u32, to: u32) -> Result<Vec<i16>> {
         .collect())
 }
 
-fn encode_wav(pcm: &[i16], sample_rate: u32) -> hound::Result<Vec<u8>> {
+fn encode_wav(pcm: &[i16], sample_rate: u32) -> Result<Vec<u8>> {
     let spec = WavSpec {
         channels: 1,
         sample_rate,

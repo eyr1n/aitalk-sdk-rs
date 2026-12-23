@@ -50,6 +50,9 @@ impl VoiceDictionaryMetaContainer {
                 &mut labels,
             )
         })?;
+        if labels.is_null() {
+            return Ok(String::new());
+        }
         Ok(unsafe { CStr::from_ptr(labels) }.to_str()?.to_owned())
     }
 }
